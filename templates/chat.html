@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Chat 🌲</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link
+      href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/static/style.css" />
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.1.1/crypto-js.min.js"></script>
+  </head>
+  <body>
+    <div class="chat-wrapper">
+      <div class="chat-container d-flex flex-column">
+        <div
+          class="bg-light p-2 d-flex justify-content-between align-items-center border-bottom"
+        >
+          <h5 class="m-0">💬 Chat </h5>
+          <select id="target" class="form-select form-select-sm w-auto">
+            <option value="all" selected>🌍 Grup</option>
+          </select>
+        </div>
+
+        <div id="kotak-pesan" class="flex-grow-1 overflow-auto p-2"></div>
+
+        <div class="input-area d-flex">
+          <input
+            type="text"
+            id="inputPesan"
+            class="form-control me-2"
+            placeholder="Tulis pesan..."
+          />
+          <button id="btnKirim" class="btn btn-warning">Kirim</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal input nama -->
+    <div
+      class="modal fade"
+      id="namaModal"
+      tabindex="-1"
+      aria-labelledby="namaModalLabel"
+      aria-hidden="true"
+      data-bs-backdrop="static"
+      data-bs-keyboard="false"
+    >
+      <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content" style="background: #fff9f3">
+          <div class="modal-header">
+            <h5 class="modal-title">Masukkan Nama Anda</h5>
+          </div>
+          <div class="modal-body">
+            <input
+              type="text"
+              id="inputNama"
+              class="form-control"
+              placeholder="Nama kamu..."
+            />
+          </div>
+          <div class="modal-footer">
+            <button type="button" id="btnNama" class="btn btn-primary">
+              Lanjut
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+
+    <script>
+      const socket = io();
+      const kotakPesan = document.getElementById("kotak-pesan");
+      const inputPesan = document.getElementById("inputPesan");
+      const btnKirim = document.getElementById("btnKirim");
+      const targetSelect = document.getElementById("target");
+
+      const secretKey = "kayu-chat-secret"; // 🔐 kunci enkripsi bersama
+      let namaUser = null;
+
+      // Modal nama
+      const namaModal = new bootstrap.Modal(
+        document.getElementById("namaModal"),
+        { backdrop: "static", keyboard: false }
+      );
+      namaModal.show();
+
+      document.getElementById("btnNama").addEventListener("click", () => {
+        const nama = document.getElementById("inputNama").value.trim();
+        if (!nama) return alert("Nama tidak boleh kosong!");
+        namaUser = nama;
+        socket.emit("join", { nama });
+        namaModal.hide();
+        loadHistory();
+      });
+
+      function formatJam(waktu) {
+        const d = new Date(waktu);
+        return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      }
+
+      function tambahPesan(nama, teks, waktu, isMe) {
+        const div = document.createElement("div");
+        div.classList.add("pesan-bubble", isMe ? "kanan" : "kiri");
+
+        const header = document.createElement("div");
+        header.className = "pesan-header d-flex justify-content-between";
+        header.innerHTML = `<div class="nama">${nama}</div><div class="waktu">${formatJam(
+          waktu
+        )}</div>`;
+
+        const teksEl = document.createElement("div");
+        teksEl.className = "teks";
+        teksEl.textContent = teks;
+
+        div.appendChild(header);
+        div.appendChild(teksEl);
+        kotakPesan.appendChild(div);
+        kotakPesan.scrollTop = kotakPesan.scrollHeight;
+      }
+
+      //  Fungsi enkripsi dan dekripsi
+      function encryptText(teks) {
+        return CryptoJS.AES.encrypt(teks, secretKey).toString();
+      }
+
+      function decryptText(cipher) {
+        try {
+          if (!cipher.startsWith("U2FsdGVkX1")) return cipher;
+          const bytes = CryptoJS.AES.decrypt(cipher, secretKey);
+          return bytes.toString(CryptoJS.enc.Utf8) || cipher;
+        } catch {
+          return cipher;
+        }
+      }
+
+      // 🔁 Ambil history dari server (filter sesuai target)
+      function loadHistory() {
+        const target = targetSelect.value;
+        fetch("/pesan")
+          .then((r) => r.json())
+          .then((data) => {
+            kotakPesan.innerHTML = "";
+            data.forEach((p) => {
+              const teks = decryptText(p.teks);
+              if (target === "all") {
+                if (p.target === "all") {
+                  const isMe = p.nama === namaUser;
+                  tambahPesan(p.nama, teks, p.waktu, isMe);
+                }
+              } else {
+                if (
+                  (p.nama === namaUser && p.target === target) ||
+                  (p.nama === target && p.target === namaUser)
+                ) {
+                  const isMe = p.nama === namaUser;
+                  tambahPesan(p.nama, teks, p.waktu, isMe);
+                }
+              }
+            });
+          });
+      }
+
+      targetSelect.addEventListener("change", loadHistory);
+
+      btnKirim.addEventListener("click", kirimPesan);
+      inputPesan.addEventListener("keypress", (e) => {
+        if (e.key === "Enter") kirimPesan();
+      });
+
+      function kirimPesan() {
+        const teks = inputPesan.value.trim();
+        if (!teks) return;
+        const target = targetSelect.value;
+        const encrypted = encryptText(teks);
+        socket.emit("pesan", { nama: namaUser, teks: encrypted, target });
+        inputPesan.value = "";
+      }
+
+      socket.on("message", (msg) => {
+        const nama = msg.nama || "Anonim";
+        const cipher = msg.teks || "";
+        const waktu = msg.waktu || new Date().toISOString();
+        const target = msg.target || "all";
+        const isMe = nama === namaUser;
+        const teks = decryptText(cipher);
+
+        const currentTarget = targetSelect.value;
+        if (currentTarget === "all" && target === "all") {
+          tambahPesan(nama, teks, waktu, isMe);
+        } else if (currentTarget !== "all") {
+          if (
+            (nama === currentTarget && target === namaUser) ||
+            (nama === namaUser && target === currentTarget)
+          ) {
+            tambahPesan(nama, teks, waktu, isMe);
+          }
+        }
+      });
+
+      socket.on("user_list", (list) => {
+        targetSelect.innerHTML = '<option value="all">🌍 Grup</option>';
+        list.forEach((n) => {
+          if (n !== namaUser) {
+            const opt = document.createElement("option");
+            opt.value = n;
+            opt.textContent = `💬 ${n}`;
+            targetSelect.appendChild(opt);
+          }
+        });
+      });
+    </script>
+  </body>
+</html>
